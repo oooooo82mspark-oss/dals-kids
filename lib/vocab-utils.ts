@@ -27,8 +27,8 @@ export const WORKSHEET_BOOK_PRESETS: {
 }[] = [
   {
     keywords: [
-      'curious george', 'first day of school', 'curious', 'george',
-      '큐리어스', '조지', '호기심 많은 조지'
+      'curious george', 'first day of school',
+      '큐리어스 조지', '호기심 많은 조지'
     ],
     distinctiveWords: [
       'summer', 'tomorrow', 'first grade', 'allow', 'recess',
@@ -60,8 +60,8 @@ export const WORKSHEET_BOOK_PRESETS: {
   },
   {
     keywords: [
-      'henry and mudge', 'snowman plan', 'mudge', 'snowman', 'henry',
-      '헨리', '머지', '눈사람'
+      'henry and mudge and the snowman plan', 'snowman plan',
+      '눈사람 계획'
     ],
     distinctiveWords: [
       'january', 'excitement', 'basement', 'mustache', 'shovel',
@@ -93,8 +93,8 @@ export const WORKSHEET_BOOK_PRESETS: {
   },
   {
     keywords: [
-      'harry the dirty dog', 'harry dirty dog', 'harry', 'dirty dog',
-      '해리', '더러운 개 해리'
+      'harry the dirty dog', 'harry dirty dog', 'dirty dog',
+      '더러운 개 해리'
     ],
     distinctiveWords: [
       'dirty', 'railroad', 'crawl', 'furiously', 'wag',
@@ -195,8 +195,8 @@ export const WORKSHEET_BOOK_PRESETS: {
   },
   {
     keywords: [
-      'berenstain bears', 'missing honey', 'berenstain', 'bears and the missing honey',
-      '베런스타인', '곰돌이', 'the berenstain bears and the missing honey'
+      'bears and the missing honey', 'missing honey',
+      'the berenstain bears and the missing honey'
     ],
     distinctiveWords: [
       'whoever', 'whistle', 'hound', 'detective', 'belief',
@@ -229,8 +229,8 @@ export const WORKSHEET_BOOK_PRESETS: {
   },
   {
     keywords: [
-      "burglar's breakfast", 'the burglar\'s breakfast', 'burglar', 'breakfast',
-      '버글러', '도둑의 아침식사', 'the burglar’s breakfast', 'burglar’s'
+      "burglar's breakfast", "the burglar's breakfast",
+      '도둑의 아침식사', 'the burglar’s breakfast', 'burglar’s breakfast'
     ],
     distinctiveWords: [
       'lawn', 'burglar', 'magnify', 'snaffle', 'villain',
@@ -302,9 +302,9 @@ export function detectWorksheetPreset(text: string) {
       return preset
     }
 
-    // 3. 시험지 본문 고유 단어 2개 이상 일치 시 자동 감지 (제목이 잘렸거나 노이즈가 심할 때)
+    // 3. 시험지 본문 고유 단어 3개 이상 일치 시 자동 감지 (제목이 잘렸거나 노이즈가 심할 때)
     const matchCount = preset.distinctiveWords.filter(w => normalized.includes(w.toLowerCase())).length
-    if (matchCount >= 2) {
+    if (matchCount >= 3) {
       return preset
     }
   }
