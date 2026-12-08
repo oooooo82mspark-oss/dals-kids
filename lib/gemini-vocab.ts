@@ -61,9 +61,9 @@ const EXCLUDED_MODEL_PATTERNS = [
 ]
 
 const IGNORED_ENGLISH_PATTERNS = [
-  /^q\d+\b/i,
+  /^q\d+[.:]?\s/i,
   /^opinion\s*q/i,
-  /^(question|answer|teacher|parents|date|name|book\s*title|word|meaning)$/i,
+  /^(teacher|parents|book\s*title|word|meaning)$/i,
   /^read out loud/i,
 ]
 
@@ -112,7 +112,11 @@ export function parseGeminiVocabResponse(textOutput: string): GeminiVocabResult 
   } catch {
     const match = cleanedText.match(/\{[\s\S]*\}|\[[\s\S]*\]/)
     if (match) {
-      parsed = JSON.parse(match[0])
+      try {
+        parsed = JSON.parse(match[0])
+      } catch {
+        parsed = null
+      }
     }
   }
 
@@ -152,16 +156,154 @@ export function parseGeminiVocabResponse(textOutput: string): GeminiVocabResult 
   return { title, words }
 }
 
+const workingModelCache = new Map<string, string>()
+
+function getCachedModel(apiKey: string): string | null {
+  const keyTag = apiKey.slice(-8)
+  const mem = workingModelCache.get(keyTag)
+  if (mem) return mem
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(`dals-gemini-model-${keyTag}`)
+      if (raw) {
+        workingModelCache.set(keyTag, raw)
+        return raw
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return null
+}
+
+function setCachedModel(apiKey: string, model: string) {
+  const keyTag = apiKey.slice(-8)
+  workingModelCache.set(keyTag, model)
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(`dals-gemini-model-${keyTag}`, model)
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
+async function trySingleGeminiModel(
+  model: string,
+  baseContents: any[],
+  apiKey: string
+): Promise<{ result?: GeminiVocabResult; error?: string; fatal?: boolean }> {
+  const is25Flash = model.includes('2.5-flash')
+  const attempts: { apiVer: 'v1beta' | 'v1'; useJsonMime: boolean; disableThinking: boolean }[] = [
+    { apiVer: 'v1beta', useJsonMime: true, disableThinking: is25Flash },
+  ]
+
+  for (let idx = 0; idx < attempts.length; idx++) {
+    const { apiVer, useJsonMime, disableThinking } = attempts[idx]
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 18000)
+
+    try {
+      const url = `https://generativelanguage.googleapis.com/${apiVer}/models/${model}:generateContent?key=${apiKey}`
+      const generationConfig: Record<string, any> = {
+        temperature: 0.1,
+        maxOutputTokens: 4096,
+      }
+      if (useJsonMime) {
+        generationConfig.responseMimeType = 'application/json'
+      }
+      if (disableThinking && apiVer === 'v1beta') {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 }
+      }
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: baseContents, generationConfig }),
+        signal: controller.signal,
+      })
+
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}))
+        const errMsg = errJson?.error?.message || `HTTP ${res.status}`
+
+        if (
+          res.status === 400 &&
+          (errMsg.includes('API key not valid') || errJson?.error?.details?.[0]?.reason === 'API_KEY_INVALID')
+        ) {
+          return { error: `유효하지 않은 Gemini API 키입니다. (${errMsg})`, fatal: true }
+        }
+
+        // thinkingConfig 미지원 모델인 경우 1회 재시도
+        if (res.status === 400 && disableThinking && errMsg.toLowerCase().includes('thinking')) {
+          attempts.push({ apiVer, useJsonMime, disableThinking: false })
+          continue
+        }
+
+        if (res.status === 404 && apiVer === 'v1beta') {
+          attempts.push({ apiVer: 'v1', useJsonMime: false, disableThinking: false })
+        }
+
+        return { error: `${model} (${apiVer}): ${errMsg}` }
+      }
+
+      const resData = await res.json()
+      const textOutput = extractGeminiText(resData)
+      if (!textOutput) {
+        return { error: `${model}: 빈 응답` }
+      }
+
+      const result = parseGeminiVocabResponse(textOutput)
+      if (result.words.length > 0) {
+        return { result }
+      }
+      return { error: `${model}: 단어 추출 결과 없음` }
+    } catch (e: any) {
+      const msg = e?.name === 'AbortError' ? '응답 시간 초과' : e?.message || String(e)
+      return { error: `${model}: ${msg}` }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  return { error: `${model}: 호출 실패` }
+}
+
 /**
- * 사용 가능한 모델을 동적으로 탐색하여 Gemini Vision API 호출
+ * 사용 가능한 모델을 캐시 및 동적 탐색으로 빠르게 호출하여 Gemini Vision OCR 수행
  */
 export async function requestGeminiVocabExtraction(
   base64Data: string,
   mimeType: string,
   apiKey: string
 ): Promise<GeminiVocabResult> {
-  let candidateModels = [...STANDARD_GEMINI_MODELS]
+  const baseContents = [
+    {
+      parts: [
+        { text: WORKSHEET_OCR_PROMPT },
+        {
+          inline_data: {
+            mime_type: mimeType,
+            data: base64Data,
+          },
+        },
+      ],
+    },
+  ]
 
+  const errors: string[] = []
+  const cachedModel = getCachedModel(apiKey)
+
+  // 1단계: 직전에 성공한 모델이 있으면 ListModels 조회 없이 즉시 호출 (1~2초대 완료)
+  if (cachedModel) {
+    const quick = await trySingleGeminiModel(cachedModel, baseContents, apiKey)
+    if (quick.fatal) throw new Error(quick.error)
+    if (quick.result) return quick.result
+    if (quick.error) errors.push(quick.error)
+  }
+
+  // 2단계: 캐시 미스 또는 실패 시 ListModels로 가용 모델 탐색 후 순차 시도
+  let candidateModels = [...STANDARD_GEMINI_MODELS]
   try {
     const listRes = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`
@@ -181,84 +323,14 @@ export async function requestGeminiVocabExtraction(
     console.warn('ListModels query failed, using default model list:', listErr)
   }
 
-  const baseContents = [
-    {
-      parts: [
-        { text: WORKSHEET_OCR_PROMPT },
-        {
-          inline_data: {
-            mime_type: mimeType,
-            data: base64Data,
-          },
-        },
-      ],
-    },
-  ]
-
-  const errors: string[] = []
-
-  for (const model of candidateModels.slice(0, 8)) {
-    // v1beta는 responseMimeType 지원, v1은 미지원(404 시에만 fallback)
-    const attempts: { apiVer: 'v1beta' | 'v1'; useJsonMime: boolean }[] = [
-      { apiVer: 'v1beta', useJsonMime: true },
-    ]
-
-    for (let idx = 0; idx < attempts.length; idx++) {
-      const { apiVer, useJsonMime } = attempts[idx]
-      try {
-        const url = `https://generativelanguage.googleapis.com/${apiVer}/models/${model}:generateContent?key=${apiKey}`
-        const body: Record<string, any> = {
-          contents: baseContents,
-          generationConfig: useJsonMime
-            ? { responseMimeType: 'application/json', temperature: 0.1 }
-            : { temperature: 0.1 },
-        }
-
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        })
-
-        if (!res.ok) {
-          const errJson = await res.json().catch(() => ({}))
-          const errMsg = errJson?.error?.message || `HTTP ${res.status}`
-
-          // API 키 자체 오류는 재시도하지 않고 즉시 보고
-          if (
-            res.status === 400 &&
-            (errMsg.includes('API key not valid') || errJson?.error?.details?.[0]?.reason === 'API_KEY_INVALID')
-          ) {
-            throw new Error(`유효하지 않은 Gemini API 키입니다. (${errMsg})`)
-          }
-
-          if (res.status === 404 && apiVer === 'v1beta') {
-            attempts.push({ apiVer: 'v1', useJsonMime: false })
-          }
-
-          errors.push(`${model} (${apiVer}): ${errMsg}`)
-          continue
-        }
-
-        const resData = await res.json()
-        const textOutput = extractGeminiText(resData)
-        if (!textOutput) {
-          errors.push(`${model}: 빈 응답`)
-          continue
-        }
-
-        const result = parseGeminiVocabResponse(textOutput)
-        if (result.words.length > 0) {
-          return result
-        }
-        errors.push(`${model}: 단어 추출 결과 없음`)
-      } catch (e: any) {
-        if (e?.message?.includes('유효하지 않은 Gemini API 키')) {
-          throw e
-        }
-        errors.push(`${model}: ${e?.message || String(e)}`)
-      }
+  for (const model of candidateModels.filter(m => m !== cachedModel).slice(0, 6)) {
+    const attempt = await trySingleGeminiModel(model, baseContents, apiKey)
+    if (attempt.fatal) throw new Error(attempt.error)
+    if (attempt.result) {
+      setCachedModel(apiKey, model)
+      return attempt.result
     }
+    if (attempt.error) errors.push(attempt.error)
   }
 
   throw new Error(`Google AI Vision 분석 실패: ${errors[0] || '단어를 인식하지 못했습니다.'}`)

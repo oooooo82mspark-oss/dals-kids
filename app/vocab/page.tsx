@@ -153,16 +153,30 @@ export default function VocabPage() {
 
       {/* 헤더 */}
       <header className="vocab-header">
-        <div className="vocab-header-inner">
-          <Link href="/" className="vocab-back-link">
-            <ArrowLeft size={18} />
-          </Link>
-          <div className="vocab-logo">
-            <span className="vocab-logo-emoji">🐣</span>
-            <div>
-              <h1 className="vocab-logo-title">달스키즈 영단어장</h1>
-              <p className="vocab-logo-sub">파일을 올리면 단어장이 뿅!</p>
+        <div className="vocab-header-inner flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <Link href="/" className="vocab-back-link">
+              <ArrowLeft size={18} />
+            </Link>
+            <div className="vocab-logo">
+              <span className="vocab-logo-emoji">🐣</span>
+              <div>
+                <h1 className="vocab-logo-title">달스키즈 영단어장</h1>
+                <p className="vocab-logo-sub">파일을 올리면 단어장이 뿅!</p>
+              </div>
             </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <span className="rounded-full bg-pink-500 px-3 py-1.5 text-xs font-extrabold text-white shadow-xs">
+              🐣 영단어장
+            </span>
+            <Link
+              href="/book-report"
+              className="rounded-full border border-pink-200 bg-white/80 px-3 py-1.5 text-xs font-bold text-pink-700 hover:bg-pink-50 transition-all"
+            >
+              📝 북 리포트
+            </Link>
           </div>
         </div>
       </header>

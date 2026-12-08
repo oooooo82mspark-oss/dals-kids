@@ -19,27 +19,27 @@ import {
 import type { VocabWord } from '@/lib/vocab-types'
 import { parseTextToWords, detectWorksheetPreset, WORKSHEET_BOOK_PRESETS } from '@/lib/vocab-utils'
 import { requestGeminiVocabExtraction } from '@/lib/gemini-vocab'
+import {
+  loadImageElement,
+  isSpreadImage,
+  extractWordsViaTableGridOCR,
+} from '@/lib/grid-worksheet-ocr'
 
 interface FileUploaderProps {
   onWordsExtracted: (words: VocabWord[], fileName: string) => void
 }
 
-/** 2페이지 펼침 이미지 여부 판별 (가로가 세로보다 1.15배 이상 넓으면 좌/우 펼침) */
-function isSpreadImage(width: number, height: number): boolean {
-  return width > height * 1.15
-}
-
 /**
- * Bitmap의 지정 영역을 적정 해상도 JPEG Base64로 렌더링
+ * 이미지의 지정 영역을 적정 해상도 JPEG Base64 및 Blob으로 렌더링
  */
 function renderRegionToJpegBase64(
-  bitmap: ImageBitmap,
+  img: HTMLImageElement,
   sx: number,
   sy: number,
   sw: number,
   sh: number,
-  minWidth: number = 1400,
-  maxDim: number = 2000
+  minWidth: number = 950,
+  maxDim: number = 1400
 ): string {
   const targetScale = sw < minWidth ? minWidth / sw : 1
   const cappedScale = Math.min(targetScale, maxDim / Math.max(sw, sh))
@@ -53,29 +53,31 @@ function renderRegionToJpegBase64(
 
   ctx.imageSmoothingEnabled = true
   ctx.imageSmoothingQuality = 'high'
-  ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height)
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height)
 
-  return canvas.toDataURL('image/jpeg', 0.92).split(',')[1]
+  return canvas.toDataURL('image/jpeg', 0.86).split(',')[1]
 }
 
 /**
  * 2페이지 펼침 사진(왼쪽: 단어 표 / 오른쪽: 독해 Q&A)일 경우
- * 왼쪽 단어 테이블 페이지(0~55%)만 선명하게 잘라 확대하고, 필요 시 전체 이미지도 예비로 준비합니다.
+ * 왼쪽 단어 테이블 페이지(0~54%)만 선명하게 잘라 확대하고, 필요 시 전체 이미지도 예비로 준비합니다.
  */
-async function prepareGeminiImageCandidates(file: File): Promise<{
+async function prepareGeminiImageCandidates(file: File, preloadedImg?: HTMLImageElement): Promise<{
   isSpread: boolean
   primaryBase64: string
   fallbackFullBase64: string | null
   mimeType: string
 }> {
   try {
-    const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
-    const spread = isSpreadImage(bitmap.width, bitmap.height)
+    const img = preloadedImg || (await loadImageElement(file))
+    const natW = img.naturalWidth || img.width
+    const natH = img.naturalHeight || img.height
+    const spread = isSpreadImage(natW, natH)
 
     if (spread) {
-      const leftWidth = Math.round(bitmap.width * 0.54)
-      const primaryBase64 = renderRegionToJpegBase64(bitmap, 0, 0, leftWidth, bitmap.height, 1400, 2000)
-      const fallbackFullBase64 = renderRegionToJpegBase64(bitmap, 0, 0, bitmap.width, bitmap.height, 1400, 2000)
+      const leftWidth = Math.round(natW * 0.54)
+      const primaryBase64 = renderRegionToJpegBase64(img, 0, 0, leftWidth, natH, 950, 1400)
+      const fallbackFullBase64 = renderRegionToJpegBase64(img, 0, 0, natW, natH, 1100, 1500)
       return {
         isSpread: true,
         primaryBase64,
@@ -84,7 +86,7 @@ async function prepareGeminiImageCandidates(file: File): Promise<{
       }
     }
 
-    const primaryBase64 = renderRegionToJpegBase64(bitmap, 0, 0, bitmap.width, bitmap.height, 1200, 2000)
+    const primaryBase64 = renderRegionToJpegBase64(img, 0, 0, natW, natH, 950, 1400)
     return {
       isSpread: false,
       primaryBase64,
@@ -108,20 +110,19 @@ async function prepareGeminiImageCandidates(file: File): Promise<{
 }
 
 /**
- * 로컬 OCR용 캔버스 준비:
- * - 2페이지 펼침(가로 > 세로*1.15)이면 왼쪽 단어 표 페이지만 자동 크롭
- * - 빨간펜/파란펜 채점선 및 흐린 연필 자국·배경은 제거하고 인쇄 글자 획은 선명하게 보존
+ * 로컬 전체페이지 OCR용 캔버스 준비 (일반 양식 폴백용)
  */
 async function prepareWorksheetCanvas(
-  file: File,
+  img: HTMLImageElement,
   rotationDeg: number = 0,
   cropLeftSpread: boolean = true
 ): Promise<HTMLCanvasElement> {
-  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
-  const spread = cropLeftSpread && rotationDeg === 0 && isSpreadImage(bitmap.width, bitmap.height)
+  const natW = img.naturalWidth || img.width
+  const natH = img.naturalHeight || img.height
+  const spread = cropLeftSpread && rotationDeg === 0 && isSpreadImage(natW, natH)
 
-  const srcW = spread ? Math.round(bitmap.width * 0.54) : bitmap.width
-  const srcH = bitmap.height
+  const srcW = spread ? Math.round(natW * 0.54) : natW
+  const srcH = natH
 
   const isPerpendicular = rotationDeg % 180 !== 0
   const rotW = isPerpendicular ? srcH : srcW
@@ -143,7 +144,7 @@ async function prepareWorksheetCanvas(
   ctx.translate(canvas.width / 2, canvas.height / 2)
   ctx.rotate((rotationDeg * Math.PI) / 180)
   ctx.drawImage(
-    bitmap,
+    img,
     0,
     0,
     srcW,
@@ -155,38 +156,23 @@ async function prepareWorksheetCanvas(
   )
   ctx.restore()
 
-  // 인쇄체 보존 + 유색 펜 자국 및 연한 연필/배경 완화
+  // max(R, G, B) 기반 대비 강화 (형광펜·채점선 영향 최소화 + 검정 인쇄 잉크 보존)
   const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height)
   const d = imgData.data
 
   for (let i = 0; i < d.length; i += 4) {
-    const r = d[i]
-    const g = d[i + 1]
-    const b = d[i + 2]
-
-    // 1) 빨간/주황/파란 채점 펜 자국 제거 (채도가 높은 선)
-    const maxCh = Math.max(r, g, b)
-    const minCh = Math.min(r, g, b)
-    if (maxCh - minCh > 35 && minCh > 45) {
+    const maxCh = Math.max(d[i], d[i + 1], d[i + 2])
+    if (maxCh >= 165) {
       d[i] = 255
       d[i + 1] = 255
       d[i + 2] = 255
-      continue
-    }
-
-    // 2) 밝기 기반 대비 강화 (인쇄 한글의 가는 획까지 살리면서 배경/워터마크 제거)
-    const brightness = 0.299 * r + 0.587 * g + 0.114 * b
-    if (brightness >= 165) {
-      d[i] = 255
-      d[i + 1] = 255
-      d[i + 2] = 255
-    } else if (brightness < 125) {
-      const dark = Math.max(0, Math.round((brightness - 35) * 1.25))
+    } else if (maxCh < 120) {
+      const dark = Math.max(0, Math.round((maxCh - 35) * 1.25))
       d[i] = dark
       d[i + 1] = dark
       d[i + 2] = dark
     } else {
-      const soft = Math.min(255, Math.round(brightness * 1.35))
+      const soft = Math.min(255, Math.round(maxCh * 1.35))
       d[i] = soft
       d[i + 1] = soft
       d[i + 2] = soft
@@ -213,6 +199,7 @@ export function FileUploader({ onWordsExtracted }: FileUploaderProps) {
   // 추출 후 미리보기 및 편집 모달 상태
   const [previewWords, setPreviewWords] = useState<VocabWord[] | null>(null)
   const [targetSetName, setTargetSetName] = useState('')
+  const [previewNotice, setPreviewNotice] = useState<string | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -234,13 +221,14 @@ export function FileUploader({ onWordsExtracted }: FileUploaderProps) {
     setShowApiKeyModal(false)
   }
 
-  const processExtractedWords = (words: VocabWord[], name: string) => {
+  const processExtractedWords = (words: VocabWord[], name: string, notice: string | null = null) => {
     if (words.length === 0) {
       setError(
         '오픈소스 기본 OCR로는 손글씨와 표가 겹친 시험지를 또렷하게 읽지 못했어요 😢\n아래의 [AI 시각 인식 설정]에 무료 Gemini API 키를 등록하시거나,\n상단의 [시험지 단어장 바로 적용] 버튼을 눌러주세요!'
       )
       return
     }
+    setPreviewNotice(notice)
     setPreviewWords(words)
     setTargetSetName(name.replace(/\.[^.]+$/, '') || '새 단어장')
   }
@@ -323,14 +311,16 @@ export function FileUploader({ onWordsExtracted }: FileUploaderProps) {
 
         // 3. 이미지 (JPG, PNG)
         if (extension === 'jpg' || extension === 'jpeg' || extension === 'png') {
+          const loadedImg = await loadImageElement(file)
           const rawKey = savedApiKey || (typeof window !== 'undefined' ? localStorage.getItem('dals-gemini-key') : '') || ''
           const currentKey = rawKey.trim()
+          let aiNotice: string | null = null
 
           // A. API 키가 있는 경우: Google AI Vision (2페이지 펼침 시 왼쪽 단어표 자동 크롭 + 인쇄체만 추출)
           if (currentKey) {
             try {
               setProcessingStatus('⚡ 시험지 사진 정렬 및 단어 표 영역 인식 중...')
-              const candidates = await prepareGeminiImageCandidates(file)
+              const candidates = await prepareGeminiImageCandidates(file, loadedImg)
 
               setProcessingStatus(
                 candidates.isSpread
@@ -361,20 +351,60 @@ export function FileUploader({ onWordsExtracted }: FileUploaderProps) {
                 return
               }
             } catch (aiErr: any) {
-              console.error('Gemini direct call error:', aiErr)
+              console.warn('Gemini direct call error:', aiErr)
               const msg = aiErr?.message || String(aiErr)
-              setError(
-                `⚠️ AI Vision 분석 실패:\n${msg}\n\n우측 상단의 [AI Vision 설정]에서 API 키와 할당량을 확인해 주세요.`
-              )
-              return
+              if (msg.includes('유효하지 않은 Gemini API 키')) {
+                setError(
+                  `⚠️ ${msg}\n\n우측 상단의 [AI Vision 설정]에서 올바른 키를 확인해 주세요.`
+                )
+                return
+              }
+              // 할당량 초과/네트워크 오류 시 포기하지 않고 로컬 표 격자 OCR로 자동 전환
+              aiNotice = `AI Vision 호출 제한으로 로컬 표 인식 모드로 추출했어요. 오타가 있으면 아래에서 바로 수정할 수 있습니다. (${msg.slice(0, 80)})`
+            }
+          } else {
+            // API 키 미등록 시 서버 환경변수(GEMINI_API_KEY)가 설정되어 있는지 1회 확인
+            try {
+              const candidates = await prepareGeminiImageCandidates(file, loadedImg)
+              const blob = await fetch(`data:${candidates.mimeType};base64,${candidates.primaryBase64}`).then(r => r.blob())
+              const formData = new FormData()
+              formData.append('file', blob, 'worksheet.jpg')
+              const serverRes = await fetch('/api/extract-words', { method: 'POST', body: formData })
+              if (serverRes.ok) {
+                const sData = await serverRes.json()
+                if (Array.isArray(sData.words) && sData.words.length > 0) {
+                  processExtractedWords(toVocabWords(sData.words), sData.title || file.name)
+                  return
+                }
+              }
+            } catch {
+              // 서버 키 미설정 시 조용히 로컬 OCR 진행
             }
           }
 
-          // B. 로컬 스마트 보정 OCR (2페이지 펼침 시 왼쪽 단어표 크롭 + 손글씨/채점선 완화)
-          setProcessingStatus('🔍 왼쪽 단어 테이블 영역 분석 중 (인쇄체 추출)...')
+          // B. 로컬 표 격자 자동 감지 OCR (20칸 인쇄 행만 정밀 분리 인식)
+          setProcessingStatus('🔍 단어 표 구조를 자동으로 분석하고 있어요...')
+          const gridResult = await extractWordsViaTableGridOCR(loadedImg, setProcessingStatus)
+          if (gridResult && gridResult.words.length >= 5) {
+            const matchedFromTitle = detectWorksheetPreset(gridResult.title)
+            if (matchedFromTitle) {
+              processExtractedWords(toVocabWords(matchedFromTitle.words), matchedFromTitle.title)
+              return
+            }
+            processExtractedWords(
+              toVocabWords(gridResult.words),
+              gridResult.title || file.name,
+              aiNotice ||
+                '로컬 인식으로 인쇄된 20칸만 추출했어요. 간혹 흐린 글자에 오타가 있을 수 있으니 아래에서 확인 후 저장해 주세요!'
+            )
+            return
+          }
+
+          // C. 일반 전체 페이지 로컬 OCR 폴백
+          setProcessingStatus('🔍 학습지 전체 영역 분석 중 (인쇄체 추출)...')
           const Tesseract = await import('tesseract.js')
 
-          const canvas0 = await prepareWorksheetCanvas(file, 0, true)
+          const canvas0 = await prepareWorksheetCanvas(loadedImg, 0, true)
           let result0: any = null
           try {
             result0 = await Tesseract.recognize(canvas0, 'eng+kor', {
@@ -398,7 +428,7 @@ export function FileUploader({ onWordsExtracted }: FileUploaderProps) {
           if (!detectedPreset && parseTextToWords(result0?.data?.text || '').length < 5) {
             try {
               setProcessingStatus('🔄 사진 각도 보정 중 (90° / 270° 회전 점검)...')
-              const canvas90 = await prepareWorksheetCanvas(file, 90, false)
+              const canvas90 = await prepareWorksheetCanvas(loadedImg, 90, false)
               const result90 = await Tesseract.recognize(canvas90, 'eng+kor', { langPath: '/tessdata' })
               const preset90 = detectWorksheetPreset(result90?.data?.text || '')
               const words90 = parseTextToWords(result90?.data?.text || '')
@@ -407,7 +437,7 @@ export function FileUploader({ onWordsExtracted }: FileUploaderProps) {
                 bestResult = result90
               }
               if (!detectedPreset && words90.length < 5) {
-                const canvas270 = await prepareWorksheetCanvas(file, 270, false)
+                const canvas270 = await prepareWorksheetCanvas(loadedImg, 270, false)
                 const result270 = await Tesseract.recognize(canvas270, 'eng+kor', { langPath: '/tessdata' })
                 const preset270 = detectWorksheetPreset(result270?.data?.text || '')
                 const words270 = parseTextToWords(result270?.data?.text || '')
@@ -429,14 +459,16 @@ export function FileUploader({ onWordsExtracted }: FileUploaderProps) {
           const words = parseTextToWords(bestResult?.data?.text || '')
           if (words.length < 5) {
             setError(
-              '손글씨와 표 격자선 때문에 무료 기본 OCR로는 인쇄 단어를 충분히 읽지 못했어요 😢\n\n' +
-              '💡 1초 만에 완벽하게 해결하는 방법:\n' +
-              '우측 상단의 [AI Vision 설정]에 Google Gemini API 키를 등록해 주세요.\n' +
-              '표 속 손글씨와 오른쪽 문제지를 자동으로 무시하고 왼쪽 인쇄 단어만 100% 정확하게 추출합니다!'
+              aiNotice
+                ? `⚠️ ${aiNotice}\n표 구조를 자동으로 찾지 못했습니다. 사진이 반듯하게 찍혔는지 확인하거나 AI Vision 키 할당량을 확인해 주세요.`
+                : '손글씨와 표 격자선 때문에 무료 기본 OCR로는 인쇄 단어를 충분히 읽지 못했어요 😢\n\n' +
+                  '💡 1초 만에 완벽하게 해결하는 방법:\n' +
+                  '우측 상단의 [AI Vision 설정]에 Google Gemini API 키를 등록해 주세요.\n' +
+                  '표 속 손글씨와 오른쪽 문제지를 자동으로 무시하고 왼쪽 인쇄 단어만 100% 정확하게 추출합니다!'
             )
             return
           }
-          processExtractedWords(words, file.name)
+          processExtractedWords(words, file.name, aiNotice)
           return
         }
 
@@ -734,6 +766,13 @@ export function FileUploader({ onWordsExtracted }: FileUploaderProps) {
                 <X size={20} />
               </button>
             </div>
+
+            {/* 안내 배너 (로컬 OCR 사용 시) */}
+            {previewNotice && (
+              <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
+                💡 {previewNotice}
+              </div>
+            )}
 
             {/* 단어장 이름 설정 */}
             <div className="mb-3">
