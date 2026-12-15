@@ -13,7 +13,7 @@ import {
   FileText,
 } from 'lucide-react'
 import type { VocabWord, VocabSet, QuizResult } from '@/lib/vocab-types'
-import { saveVocabSets, loadVocabSets, DEFAULT_VOCAB_SETS } from '@/lib/vocab-utils'
+import { saveVocabSets, loadVocabSets, DEFAULT_VOCAB_SETS, stripFileExtension } from '@/lib/vocab-utils'
 import { FileUploader } from '@/components/vocab-file-uploader'
 import { WordList } from '@/components/vocab-word-list'
 import { VocabQuiz } from '@/components/vocab-quiz'
@@ -46,7 +46,7 @@ export default function VocabPage() {
     (words: VocabWord[], fileName: string) => {
       const newSet: VocabSet = {
         id: crypto.randomUUID(),
-        name: fileName.replace(/\.[^.]+$/, ''),
+        name: stripFileExtension(fileName) || '새 단어장',
         words,
         createdAt: new Date().toISOString(),
         lastTestedAt: null,

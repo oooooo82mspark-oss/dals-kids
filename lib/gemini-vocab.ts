@@ -127,7 +127,9 @@ export function parseGeminiVocabResponse(textOutput: string): GeminiVocabResult 
     rawWords = parsed
   } else if (parsed && typeof parsed === 'object') {
     rawWords = Array.isArray(parsed.words) ? parsed.words : []
-    title = String(parsed.title || '').trim()
+    title = String(parsed.title || '')
+      .replace(/^book\s*title\s*[:;.\-]?\s*/i, '')
+      .trim()
   }
 
   const words: ExtractedVocabItem[] = []

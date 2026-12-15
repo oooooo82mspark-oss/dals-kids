@@ -789,3 +789,8 @@ export function speakEnglish(text: string) {
     console.error('Speech synthesis error:', err)
   }
 }
+
+/** 실제 파일 확장자만 제거 ("Mr. Putter..." 같은 제목의 마침표 뒷부분이 잘리지 않도록 보호) */
+export function stripFileExtension(name: string): string {
+  return name.replace(/\.(?:jpe?g|png|webp|gif|bmp|heic|pdf|txt|csv)$/i, '').trim()
+}

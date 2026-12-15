@@ -17,7 +17,12 @@ import {
   HelpCircle,
 } from 'lucide-react'
 import type { VocabWord } from '@/lib/vocab-types'
-import { parseTextToWords, detectWorksheetPreset, WORKSHEET_BOOK_PRESETS } from '@/lib/vocab-utils'
+import {
+  parseTextToWords,
+  detectWorksheetPreset,
+  WORKSHEET_BOOK_PRESETS,
+  stripFileExtension,
+} from '@/lib/vocab-utils'
 import { requestGeminiVocabExtraction } from '@/lib/gemini-vocab'
 import {
   loadImageElement,
@@ -230,7 +235,7 @@ export function FileUploader({ onWordsExtracted }: FileUploaderProps) {
     }
     setPreviewNotice(notice)
     setPreviewWords(words)
-    setTargetSetName(name.replace(/\.[^.]+$/, '') || '새 단어장')
+    setTargetSetName(stripFileExtension(name) || '새 단어장')
   }
 
   const toVocabWords = (items: { english: string; korean: string }[]): VocabWord[] =>
